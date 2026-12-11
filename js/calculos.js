@@ -38,7 +38,8 @@ function correnteAC(btu, tensao, cfg){
    Entrada: corrente (A), tensão (V), distância (m), fases (1 ou 3),
             tipo de circuito, nº de circuitos agrupados no mesmo eletroduto.
    Regra: Ib <= In (disjuntor) <= Iz (capacidade do cabo × fator de agrupamento),
-          queda de tensão <= limite, seção >= mínima do tipo (1,5 iluminação; 2,5 tomadas). */
+          queda de tensão <= limite, seção >= mínima do tipo (1,5 iluminação; 2,5 tomadas).
+   A capacidade do cabo usa 2 condutores carregados (mono/bifásico) ou 3 (trifásico). */
 function dimensionarCabo({ corrente, tensao, distancia, fases, tipo, agrupados }){
   const fator = CABOS.agrupamento[Math.min(Math.max(agrupados || 1, 1), 6)];
   const disjuntor = CABOS.disjuntores.find(d => d >= corrente);
@@ -46,8 +47,9 @@ function dimensionarCabo({ corrente, tensao, distancia, fases, tipo, agrupados }
   const minimo = CABOS.minimos[tipo] || 1.5;
   const k = fases === 3 ? Math.sqrt(3) : 2;   // trifásico: √3 · mono/bifásico: 2 (ida e volta)
 
-  for(const [secao, iMax] of CABOS.secoes){
+  for(const [secao, iDois, iTres] of CABOS.secoes){
     if(secao < minimo) continue;
+    const iMax = fases === 3 ? iTres : iDois;          // mono/bifásico: 2 condutores carregados · trifásico: 3
     const iz = iMax * fator;
     if(iz < disjuntor) continue;                       // cabo precisa suportar o disjuntor
     const queda = (k * CABOS.resistividade * distancia * corrente) / (secao * tensao) * 100;

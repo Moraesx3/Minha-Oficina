@@ -246,7 +246,7 @@ function serviceCard(s){
     <div class="card">
       <div class="card-top"><div>
         <div class="card-title">${esc(s.title)}</div>
-        <div class="card-sub">${esc(clientName(s.clientId))} · ${fmtDate(s.scheduledDate)}</div>
+        <div class="card-sub">${esc(clientName(s.clientId))} · ${fmtDate(s.scheduledDate)}${s.budgetId ? ' · Orçamento nº ' + s.budgetId : ''}</div>
         ${aviso ? `<div class="service-alert">⚠ Previsão: ${esc(aviso)} — avalie reagendar</div>` : ''}
       </div><div class="card-amount">${fmtMoney(s.amount)}</div></div>
       <div class="card-meta">
@@ -309,6 +309,52 @@ function clientOptions(selectedId){
     .map(c => `<option value="${c.id}" ${c.id === selectedId ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
 }
 
+/* ===================== AUTOMAÇÃO: ORÇAMENTO APROVADO → SERVIÇO =====================
+   Quando um orçamento é aprovado, o app cria sozinho o serviço agendado, ligado
+   ao orçamento pelo campo budgetId. Depois é só tocar em "Concluir" no serviço. */
+function servicoDoOrcamento(budgetId){
+  return DB.services.find(s => s.budgetId === budgetId);
+}
+function gerarServicoDoOrcamento(b, data){
+  if(b.status !== 'completed') return null;          // só orçamento aprovado vira serviço
+  const existente = servicoDoOrcamento(b.id);
+  if(existente) return existente;                    // não duplica se já foi gerado
+  const servico = {
+    id: DB.nextId.service++,
+    budgetId: b.id,                                  // liga o serviço ao orçamento
+    clientId: b.clientId,
+    title: b.title,
+    description: b.description,
+    scheduledDate: data || hojeISO(),
+    amount: b.amount,
+    status: 'scheduled',
+    notes: `Gerado automaticamente do orçamento nº ${b.id}`
+  };
+  DB.services.push(servico);
+  return servico;
+}
+// Ao excluir um orçamento, o serviço fica, mas perde a ligação
+function desligarServico(budgetId){
+  const s = servicoDoOrcamento(budgetId);
+  if(s) delete s.budgetId;
+}
+// Botão "Aprovar" do cartão: pergunta só a data e já agenda o serviço
+function aprovarOrcamento(id){
+  const b = DB.budgets.find(x => x.id === id);
+  openForm(`
+    <div class="sheet-title">Aprovar orçamento nº ${b.id}</div>
+    <div class="alert">${esc(b.title)} · ${esc(clientName(b.clientId))} · ${fmtMoney(b.amount)}<br>O serviço vai ser criado sozinho na aba Serviços.</div>
+    <div class="field"><label for="ap_date">Data do serviço</label><input type="date" id="ap_date" name="date" required value="${hojeISO()}"></div>
+    <button class="btn-primary" type="submit">Aprovar e agendar serviço</button>
+    <button class="btn-secondary" type="button" data-cancel>Cancelar</button>
+  `, (fd) => {
+    b.status = 'completed';
+    const servico = gerarServicoDoOrcamento(b, fd.get('date'));
+    saveDB(); closeSheet(); renderCurrent();
+    toast(`Aprovado! Serviço agendado para ${fmtDate(servico.scheduledDate)}`);
+  });
+}
+
 /* ===================== ORÇAMENTOS ===================== */
 let budgetFilter = 'all';
 function renderBudgets(){
@@ -327,16 +373,20 @@ function renderBudgets(){
 function budgetCard(b){
   const stateMap = { draft: 'pending', completed: 'on' };
   const labelMap = { draft: 'Em aberto', completed: 'Aprovado' };
+  const serv = servicoDoOrcamento(b.id);
+  const servLabel = { scheduled: '🔧 Serviço agendado', completed: '✅ Serviço concluído', cancelled: '✖ Serviço cancelado' };
   return `
     <div class="card">
       <div class="card-top"><div>
         <div class="card-title">${esc(b.title)}</div>
         <div class="card-sub">${esc(clientName(b.clientId))}${b.billingMonth ? ' · ' + esc(b.billingMonth) : ''}${b.items && b.items.length ? ' · ' + b.items.length + ' materiais' : ''}</div>
+        ${serv ? `<div class="card-sub">${servLabel[serv.status] || 'Serviço'} · ${fmtDate(serv.scheduledDate)}</div>` : ''}
       </div><div class="card-amount">${fmtMoney(b.amount)}</div></div>
       <div class="card-meta">
         <span class="breaker" data-state="${stateMap[b.status] || 'pending'}"><span class="nub"></span>${labelMap[b.status] || b.status}</span>
         <div class="card-actions">
-          <button class="mini-btn ok" data-pdf-budget="${b.id}">PDF</button>
+          ${b.status === 'draft' ? `<button class="mini-btn ok" data-approve-budget="${b.id}">Aprovar</button>` : ''}
+          <button class="mini-btn edit" data-pdf-budget="${b.id}">PDF</button>
           <button class="mini-btn edit" data-edit-budget="${b.id}">Editar</button>
           <button class="mini-btn danger" data-del-budget="${b.id}">Excluir</button>
         </div>
@@ -346,8 +396,10 @@ function budgetCard(b){
 function bindBudgetCardEvents(el){
   el.querySelectorAll('[data-edit-budget]').forEach(b => b.onclick = () => openBudgetSheet(Number(b.dataset.editBudget)));
   el.querySelectorAll('[data-pdf-budget]').forEach(b => b.onclick = () => generateBudgetPDF(Number(b.dataset.pdfBudget)));
+  el.querySelectorAll('[data-approve-budget]').forEach(b => b.onclick = () => aprovarOrcamento(Number(b.dataset.approveBudget)));
   el.querySelectorAll('[data-del-budget]').forEach(b => b.onclick = () => {
-    if(!confirm('Excluir este orçamento?')) return;
+    if(!confirm('Excluir este orçamento? O serviço gerado por ele continua na aba Serviços.')) return;
+    desligarServico(Number(b.dataset.delBudget));
     DB.budgets = DB.budgets.filter(x => x.id !== Number(b.dataset.delBudget));
     saveDB(); renderBudgets(); toast('Orçamento excluído');
   });
@@ -369,6 +421,8 @@ function openBudgetSheet(id, preset){
     </div>
     ${materialPickerHTML()}
     <div class="field"><label>Status</label>${segHTML('status', b.status, [{ v: 'draft', l: 'Em aberto' }, { v: 'completed', l: 'Aprovado' }])}</div>
+    ${id && servicoDoOrcamento(id) ? `<div class="hint">Serviço ligado a este orçamento: ${fmtDate(servicoDoOrcamento(id).scheduledDate)}, na aba Serviços.</div>`
+      : `<div class="field" id="boxDataServ" ${b.status === 'completed' ? '' : 'hidden'}><label for="f_dserv">Data do serviço (será agendado sozinho)</label><input type="date" id="f_dserv" name="dataServico" value="${hojeISO()}"></div>`}
     <button class="btn-primary" type="submit">${id ? 'Salvar alterações' : 'Criar orçamento'}</button>
     ${id ? '<button class="btn-secondary" type="button" id="pdfBudgetBtn">📄 Baixar PDF do orçamento</button>' : ''}
     ${id ? '<button class="btn-danger-text" type="button" id="deleteBudgetBtn">Excluir orçamento</button>' : ''}
@@ -379,15 +433,24 @@ function openBudgetSheet(id, preset){
       amount: Number(fd.get('amount')) || 0, status: fd.get('status'), billingMonth: fd.get('month').trim(),
       items: itens
     };
-    if(id) Object.assign(b, data); else DB.budgets.push({ id: DB.nextId.budget++, ...data });
-    saveDB(); closeSheet(); switchTab('budgets'); toast('Orçamento salvo');
+    let orc = b;
+    if(id) Object.assign(b, data); else { orc = { id: DB.nextId.budget++, ...data }; DB.budgets.push(orc); }
+    const jaTinha = servicoDoOrcamento(orc.id);
+    const servico = gerarServicoDoOrcamento(orc, fd.get('dataServico'));   // aprovado → cria o serviço
+    saveDB(); closeSheet(); switchTab('budgets');
+    toast(servico && !jaTinha ? `Orçamento aprovado · serviço agendado para ${fmtDate(servico.scheduledDate)}` : 'Orçamento salvo');
   });
   bindSeg(form, 'status');
   bindMaterialPicker(form, itens);
+  // Mostra a data do serviço só quando "Aprovado" está marcado
+  const boxData = form.querySelector('#boxDataServ');
+  if(boxData) form.querySelectorAll('.seg[data-seg="status"] button').forEach(btn =>
+    btn.addEventListener('click', () => { boxData.hidden = btn.dataset.v !== 'completed'; }));
   if(id){
     form.querySelector('#pdfBudgetBtn').onclick = () => { closeSheet(); generateBudgetPDF(id); };
     form.querySelector('#deleteBudgetBtn').onclick = () => {
-      if(!confirm('Excluir este orçamento?')) return;
+      if(!confirm('Excluir este orçamento? O serviço gerado por ele continua na aba Serviços.')) return;
+      desligarServico(id);
       DB.budgets = DB.budgets.filter(x => x.id !== id);
       saveDB(); closeSheet(); renderBudgets(); toast('Orçamento excluído');
     };

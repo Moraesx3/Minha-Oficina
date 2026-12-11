@@ -165,7 +165,7 @@ function renderBTU(el){
 }
 
 /* ----- Dimensionador de cabos ----- */
-function resultadoCaboHTML(r, corrente, tensao, tipo){
+function resultadoCaboHTML(r, corrente, tensao, tipo, nota){
   if(r.erro) return `<div class="alert bad"><b>Atenção:</b> ${esc(r.erro)}</div>`;
   return `<div class="result-box">
     Cabo de cobre: <span class="big">${fmtNum(r.secao, r.secao % 1 ? 1 : 0)} mm²</span> · Disjuntor: <span class="big">${r.disjuntor} A</span>
@@ -175,12 +175,16 @@ function resultadoCaboHTML(r, corrente, tensao, tipo){
       <div>Queda de tensão<b>${fmtNum(r.queda, 2)}% (${fmtNum(r.queda * tensao / 100, 1)} V)</b></div>
       <div>Mínimo p/ o circuito<b>${r.minimo} mm²</b></div>
     </div>
+    ${nota ? `<div class="alert" style="margin-top:10px">💡 ${esc(nota)}</div>` : ''}
     <div class="warn-line">⚠ Estimativa de apoio — base: ${esc(CABOS.fonte)}. Fator de agrupamento ${r.fator}. Confirme na NBR 5410 / catálogo do fabricante; não substitui projeto de um responsável técnico.</div>
   </div>`;
 }
 function renderCabos(el){
   el.innerHTML = `<form class="form-card" id="formCabo">
     <h2>Dimensionar cabo e disjuntor</h2>
+    <div class="field"><label for="c_eq">Equipamento</label>
+      <select id="c_eq" name="equip"><option value="">Digitar manualmente</option>
+        ${EQUIPAMENTOS.map(e => `<option value="${e.id}">${esc(e.nome)}</option>`).join('')}</select></div>
     <div class="field"><label for="c_modo">Informar por</label>
       <select id="c_modo" name="modo"><option value="w">Potência (W)</option><option value="a">Corrente (A)</option></select></div>
     <div class="field" id="boxW"><label for="c_w">Potência (W)</label><input id="c_w" name="potencia" type="number" min="1" max="50000" step="1" required placeholder="Ex: 2200"></div>
@@ -190,7 +194,7 @@ function renderCabos(el){
       <div class="field"><label for="c_d">Distância até o quadro (m)</label><input id="c_d" name="distancia" type="number" min="1" max="300" step="1" required value="15"></div>
     </div>
     <div class="field-row">
-      <div class="field"><label for="c_t">Tipo de circuito</label><select id="c_t" name="tipo"><option value="ac">Ar-condicionado (mín. 2,5 mm²)</option><option value="tomadas">Tomadas (mín. 2,5 mm²)</option><option value="iluminacao">Iluminação (mín. 1,5 mm²)</option><option value="outro">Outro (mín. 1,5 mm²)</option></select></div>
+      <div class="field"><label for="c_t">Tipo de circuito</label><select id="c_t" name="tipo"><option value="ac">Ar-condicionado (mín. 2,5 mm²)</option><option value="tue">Uso específico (mín. 2,5 mm²)</option><option value="tomadas">Tomadas (mín. 2,5 mm²)</option><option value="iluminacao">Iluminação (mín. 1,5 mm²)</option><option value="outro">Outro (mín. 1,5 mm²)</option></select></div>
       <div class="field"><label for="c_g">Circuitos no mesmo eletroduto</label><select id="c_g" name="agrupados">${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}">${n}</option>`).join('')}</select></div>
     </div>
     <div class="hint" style="margin-bottom:8px">Instalação de referência: eletroduto embutido em parede (método B1). Mais circuitos juntos reduzem a capacidade do cabo.</div>
@@ -198,17 +202,29 @@ function renderCabos(el){
     <div id="caboOut"></div>
   </form>
   <div class="form-card"><h2>Tabela de referência</h2>
-    <div class="table-wrap"><table class="cabos-table"><thead><tr><th>Seção</th><th>Corrente máx.</th><th>Disjuntor máx.*</th></tr></thead><tbody>
-      ${CABOS.secoes.map(([s, i]) => `<tr><td>${fmtNum(s, s % 1 ? 1 : 0)} mm²</td><td>${fmtNum(i, 1)} A</td><td>${[...CABOS.disjuntores].reverse().find(d => d <= i) || '—'} A</td></tr>`).join('')}
+    <div class="table-wrap"><table class="cabos-table"><thead><tr><th>Seção</th><th>Mono/bifásico</th><th>Trifásico</th><th>Disjuntor máx.*</th></tr></thead><tbody>
+      ${CABOS.secoes.map(([s, i2, i3]) => `<tr><td>${fmtNum(s, s % 1 ? 1 : 0)} mm²</td><td>${fmtNum(i2, 1)} A</td><td>${fmtNum(i3, 1)} A</td><td>${[...CABOS.disjuntores].reverse().find(d => d <= i2) || '—'} A</td></tr>`).join('')}
     </tbody></table></div>
-    <div class="hint">*Maior disjuntor padrão que não ultrapassa a corrente do cabo. Fonte: ${esc(CABOS.fonte)}. ⚠ Confirme com a norma.</div></div>`;
+    <div class="hint">*Maior disjuntor padrão que não ultrapassa a corrente do cabo em circuito mono/bifásico. Fonte: ${esc(CABOS.fonte)}. ⚠ Confirme com a norma.</div></div>`;
 
   const form = document.getElementById('formCabo');
   const modo = form.querySelector('#c_modo'), boxW = form.querySelector('#boxW'), boxA = form.querySelector('#boxA');
-  modo.addEventListener('change', () => {          // só um dos campos é obrigatório por vez
+  const trocarModo = () => {                       // só um dos campos é obrigatório por vez
     const porW = modo.value === 'w';
     boxW.hidden = !porW; boxA.hidden = porW;
     form.querySelector('#c_w').required = porW; form.querySelector('#c_a').required = !porW;
+  };
+  modo.addEventListener('change', trocarModo);
+  // Escolher um equipamento preenche potência, tensão e tipo de circuito
+  form.querySelector('#c_eq').addEventListener('change', (event) => {
+    const e = EQUIPAMENTOS.find(x => x.id === event.target.value);
+    if(!e) return;                                 // "Digitar manualmente": não mexe em nada
+    const watts = e.btu ? correnteAC(e.btu, e.v, DB.settings).watts : e.w;
+    modo.value = 'w'; trocarModo();
+    form.querySelector('#c_w').value = Math.round(watts);
+    form.querySelector('#c_v').value = String(e.v);
+    form.querySelector('#c_t').value = e.tipo;
+    document.getElementById('caboOut').innerHTML = '';
   });
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -219,7 +235,8 @@ function renderCabos(el){
       ? Number(fd.get('potencia')) / (fases === 3 ? tensao * Math.sqrt(3) : tensao)     // I = P / V
       : Number(fd.get('corrente'));
     const r = dimensionarCabo({ corrente, tensao, distancia: Number(fd.get('distancia')), fases, tipo: fd.get('tipo'), agrupados: Number(fd.get('agrupados')) });
-    document.getElementById('caboOut').innerHTML = resultadoCaboHTML(r, corrente, tensao, fd.get('tipo'));
+    const equip = EQUIPAMENTOS.find(x => x.id === fd.get('equip'));
+    document.getElementById('caboOut').innerHTML = resultadoCaboHTML(r, corrente, tensao, fd.get('tipo'), equip && equip.nota);
   });
 }
 
