@@ -4,3 +4,7 @@ backup_*.json
 # Arquivos do sistema
 .DS_Store
 Thumbs.db
+
+# Variáveis de ambiente e chaves
+.env
+.env.*
